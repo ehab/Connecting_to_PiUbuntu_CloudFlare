@@ -55,7 +55,9 @@ HttpClient& getHttpClient() {
 
 unsigned long wifiConnectTimeMs = 0;
 unsigned long lastLoopTime = 0;
+unsigned long loopCycle = 0;  // Incremented each loop iteration
 const unsigned long LOOP_INTERVAL_MS = 60000; // Repeat every 60s
+#define TOTAL_HEAP_KB 400  // Nicla Vision ~400KB usable heap
 
 // ---------------------------
 // DEBUG: Log with timestamp
@@ -69,8 +71,7 @@ void logDebug(String label, String value) {
 }
 
 // ---------------------------
-// Memory pressure debug: estimate largest free block (for TLS/HTTP stability)
-// Low free heap = memory pressure -> may cause 404 on remote HTTPS
+// Memory: Cycle(N) | label | Memory: X KB used / Y KB total >>> Z%
 // ---------------------------
 size_t getFreeHeapKB() {
   size_t block = 1024;
@@ -88,10 +89,14 @@ size_t getFreeHeapKB() {
   return lastOk / 1024;  // KB (largest contiguous block)
 }
 
-void logMemory(String label) {
+void printMemoryStatus(String label) {
   size_t freeKB = getFreeHeapKB();
-  logDebug("MEM " + label, String(freeKB) + " KB free (largest block)");
-  if (freeKB < 32) logDebug("  [WARN]", "Low memory - may cause 404 on HTTPS");
+  size_t usedKB = (TOTAL_HEAP_KB > freeKB) ? (TOTAL_HEAP_KB - freeKB) : 0;
+  int pct = (TOTAL_HEAP_KB > 0) ? (usedKB * 100 / TOTAL_HEAP_KB) : 0;
+  Serial.println("Cycle(" + String(loopCycle) + ") | " + label + " | Memory: " +
+                 String(usedKB) + " KB used / " + String(TOTAL_HEAP_KB) + " KB total >>> " +
+                 String(pct) + "%");
+  if (freeKB < 32) Serial.println("  [WARN] Low memory - may cause 404 on HTTPS");
 }
 
 // ---------------------------
@@ -143,7 +148,7 @@ bool connectToWiFi() {
       logDebug("  RSSI (signal strength)", String(WiFi.RSSI()) + " dBm");
       logDebug("  Gateway", WiFi.gatewayIP().toString());
       logDebug("  DNS", WiFi.dnsIP().toString());
-      logMemory("after WiFi connect");
+      printMemoryStatus("after WiFi connect");
 
       // Server selection
       String connectedSSID = WiFi.SSID();
@@ -190,6 +195,7 @@ bool createParkingRecord() {
     logDebug("TCP test", ok ? "OK (" + String(t1) + "ms)" : "FAIL (" + String(t1) + "ms)");
     if (ok) testClient.stop();
     delay(50);
+    printMemoryStatus("after TCP test");
   }
 
   JsonDocument doc;
@@ -200,8 +206,9 @@ bool createParkingRecord() {
 
   String payload;
   serializeJson(doc, payload);
+  printMemoryStatus("after JSON build");
 
-  logMemory("before createRecord");
+  printMemoryStatus("before createRecord");
   logDebug("RSSI before request", String(WiFi.RSSI()) + " dBm");
   logDebug("Server", serverHost + ":" + String(serverPort));
   logDebug("Payload", payload);
@@ -230,7 +237,7 @@ bool createParkingRecord() {
   getHttpClient().stop();
 
   // DEBUG: Full response logging
-  logMemory("after createRecord");
+  printMemoryStatus("after createRecord");
   logDebug("HTTP status", String(code));
   logDebug("Request duration", String(reqTime) + "ms");
   logDebug("Response", resp);
@@ -286,7 +293,7 @@ bool uploadSampleImage() {
   }
 
   createSampleImage(imgBuf, SAMPLE_IMG_BYTES);
-  logMemory("before photoUpload");
+  printMemoryStatus("after createSampleImage");
   logDebug("Image size", String(SAMPLE_IMG_BYTES) + " bytes (" + String(SAMPLE_IMG_W) + "x" + String(SAMPLE_IMG_H) + " RGB565)");
   logDebug("RSSI before upload", String(WiFi.RSSI()) + " dBm");
 
@@ -314,7 +321,7 @@ bool uploadSampleImage() {
   }
   unsigned long uploadTime = millis() - uploadStart;
 
-  logMemory("after photoUpload");
+  printMemoryStatus("after photoUpload");
   logDebug("Uploaded", String(written) + "/" + String(SAMPLE_IMG_BYTES) + " bytes in " + String(uploadTime) + "ms");
 
   int code = 0;
@@ -391,6 +398,7 @@ void setup() {
 
   digitalWrite(LEDR, HIGH);
   digitalWrite(LEDG, LOW);  // Green = all OK
+  printMemoryStatus("after setup complete");
   logDebug("=== Setup complete - all steps OK ===");
   lastLoopTime = millis();
 }
@@ -402,8 +410,9 @@ void loop() {
   if (millis() - lastLoopTime < LOOP_INTERVAL_MS)
     return;
 
+  loopCycle++;
   lastLoopTime = millis();
-  logDebug("=== Loop repeat ===");
+  logDebug("=== Loop repeat (Cycle " + String(loopCycle) + ") ===");
 
   if (WiFi.status() != WL_CONNECTED) {
     logDebug("WiFi disconnected - reconnecting...");
